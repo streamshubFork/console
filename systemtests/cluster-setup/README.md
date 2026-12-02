@@ -38,7 +38,7 @@ module requirement on Linux, PID-limit crashes under a full
 Kafka+Console workload, and rootless-mode failures reported directly
 against minikube). The podman-machine VM setup (`ensure_podman_machine`
 in `common/common.sh`) only runs on macOS, where podman needs a VM to run
-containers at all — it's a no-op on Linux, which doesn't need one.
+containers at all — it's a no-op on Linux, which doesn't need one.x
 
 **`CONTAINER_ENGINE` vs. the engine that actually builds/holds images**:
 `common/build-console.sh` and `kind/load-images.sh`/`minikube/load-images.sh`
