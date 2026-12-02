@@ -42,13 +42,14 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "${TAG}" ]; then
+  require_tools mvn
   TAG=$(cd ../../.. && mvn help:evaluate -Dexpression=project.version -q -DforceStdout | tr '[:upper:]' '[:lower:]')
 fi
 
 IMAGE_PREFIX="${REGISTRY}/${GROUP}"
 
 # ${IMAGE_RUNTIME} is which local daemon actually holds the images
-# build-console.sh built — NOT ${CONTAINER_ENGINE}, which is 
+# build-console.sh built — NOT ${CONTAINER_ENGINE}, which is
 # the *minikube driver* (can be vfkit/kvm2, neither of which builds
 # or stores OCI images).
 SKOPEO_TRANSPORT="$(skopeo_transport_for "${IMAGE_RUNTIME}")"
