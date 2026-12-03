@@ -40,6 +40,27 @@ against minikube). The podman-machine VM setup (`ensure_podman_machine`
 in `common/common.sh`) only runs on macOS, where podman needs a VM to run
 containers at all — it's a no-op on Linux, which doesn't need one.
 
+**`docker` on macOS (via colima)**: macOS has no native container runtime,
+so `CONTAINER_ENGINE=docker` there needs a real Docker Engine VM behind the
+`docker` CLI. `ensure_docker_engine` (`common/common.sh`) handles this for
+you: it installs `docker`/`docker-buildx`/`colima` via `brew` if missing,
+then starts colima automatically if no docker daemon is reachable yet — no
+manual setup needed, just `export CONTAINER_ENGINE=docker` and run the
+scripts. Size the VM with `COLIMA_CPUS`/`COLIMA_MEMORY` (defaults to the
+host's own CPU count / half its RAM); an already-running colima (or Docker
+Desktop) is left alone.
+
+Gotcha if podman is *also* installed: a `docker` CLI with no active colima
+and no Docker Desktop can silently resolve to podman's own Docker-API
+compat shim instead (podman machine forwards `/var/run/docker.sock`). This
+looks like a working `docker`, but `docker version` reports podman's own
+version string — which minikube's docker-driver version gate then rejects
+outright (`PROVIDER_DOCKER_NOT_RUNNING: docker version is less than the
+minimum required`). If you hit that with colima installed, check `docker
+context ls` and make sure `DOCKER_HOST` isn't set to something that
+bypasses it (`unset DOCKER_HOST`) — colima's own context should take
+priority once it's running.
+
 **`CONTAINER_ENGINE` vs. the engine that actually builds/holds images**:
 `common/build-console.sh` and `kind/load-images.sh`/`minikube/load-images.sh`
 don't touch `CONTAINER_ENGINE` directly — they ask `detect_image_runtime()`
@@ -242,9 +263,25 @@ Pushes the images `common/build-console.sh` just built to the registry
 Reads back the images via `detect_image_runtime()` (same helper
 `build-console.sh` used to build them — see `CONTAINER_ENGINE` note above),
 exposed locally as `IMAGE_RUNTIME`. On macOS with podman, the images only
-exist inside the podman-machine VM, not on the host, so `kind/load-images.sh`
-runs `skopeo` *inside* the VM via `podman machine ssh` for this case
+exist inside the podman-machine VM, not on the host, so both scripts run
+`skopeo` *inside* the VM via `podman machine ssh` for this case
 (`skopeo_copy_from_storage()`) rather than on the host.
+
+The two scripts' VM-side push targets a different destination host, though,
+because the registries themselves live in different places relative to the
+VM:
+
+- **kind**: the registry is a plain container on the same podman network
+  (`setup-registry.sh`), so it lives *inside* the VM's own container
+  runtime too — `127.0.0.1` from inside the VM reaches it directly, same
+  address as from the host.
+- **minikube**: the registry is exposed via a `kubectl port-forward`
+  *process on the host itself* (`minikube/setup-registry.sh`) — not part of
+  the VM's container runtime at all, so `127.0.0.1` from inside the VM is
+  just the VM's own loopback, nothing is listening there. `minikube/load-images.sh`
+  instead targets `host.containers.internal` — podman machine's
+  gvproxy-provided DNS alias for reaching the macOS host — via
+  `registry_host_for_podman_vm_push()` in `common.sh`.
 
 Defaults match `build-console.sh`'s, so running both with no flags just
 works. Prints the resulting catalog image reference to feed into

@@ -1,11 +1,12 @@
 name: Nightly Cluster Setup Smoke Test
 
-# Runs smoketest script steps:
-# * Build Console images from source
-# * Load them into a local registry
-# * Deploy Strimzi + Kafka + the Console operator + a Console instance
+# minikube-smoke-test: Linux + docker + minikube, full pipeline through a
+# Strimzi + Kafka + Console deploy.
+# kind-podman-smoke-test: Linux + podman + kind, scoped to build -> push ->
+# CatalogSource READY (the one OS/engine/cluster-type combination not
+# otherwise covered by any workflow).
 
-# So that the regression in these scripts (or the build scripts they call from operator/controller/bin/)
+# So that a regression in these scripts (or the build scripts they call from operator/controller/bin/)
 # is caught overnight instead of the next time someone reaches for them.
 
 on:
@@ -132,3 +133,74 @@ jobs:
               kubectl logs -n "${ns}" "${pod}" --all-containers --tail=200 || true
             done
           done
+
+  kind-podman-smoke-test:
+    name: kind-podman-smoke-test
+    # Linux + podman + kind: the one combination covered by neither
+    # minikube-smoke-test above (always docker) nor any other workflow.
+    # Scoped to build -> push -> CatalogSource READY rather than the full
+    # Strimzi+Kafka+Console deploy — this job exists to catch regressions
+    # in the image build/push path (what this PR actually touches), not to
+    # duplicate minikube-smoke-test's broader deploy coverage.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CONTAINER_ENGINE: podman
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set Up JDK
+        uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Cache Maven Packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
+
+      - name: Install podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+
+      - name: Fetch Operator Framework Utilities (operator-sdk, opm)
+        run: ./operator/controller/bin/fetch-operator-utilities.sh
+
+      - name: Create kind cluster
+        working-directory: systemtests/cluster-setup
+        run: ./kind/create-cluster.sh
+
+      - name: Set up local registry
+        working-directory: systemtests/cluster-setup
+        run: ./kind/setup-registry.sh
+
+      - name: Build Console images from source
+        working-directory: systemtests/cluster-setup
+        run: ./common/build-console.sh
+
+      - name: Load images into registry
+        working-directory: systemtests/cluster-setup
+        run: ./kind/load-images.sh
+
+      - name: Deploy CatalogSource and verify it's READY
+        working-directory: systemtests/cluster-setup
+        run: |
+          source kind/.cluster-env
+          TAG=$(cd ../.. && mvn help:evaluate -Dexpression=project.version -q -DforceStdout | tr '[:upper:]' '[:lower:]')
+          ./common/setup-catalogsource.sh --image "localhost:5000/streamshub/console-operator-catalog:${TAG}"
+
+      - name: Collect diagnostics on failure
+        if: failure()
+        run: |
+          echo "=== All pods ==="
+          kubectl get pods -A -o wide || true
+          echo "=== Recent events ==="
+          kubectl get events -A --sort-by=.lastTimestamp || true
+          echo "=== CatalogSource ==="
+          kubectl get catalogsource -A -o yaml || true

@@ -168,6 +168,27 @@ registry_host_for_push() {
   echo "${1/localhost/127.0.0.1}"
 }
 
+# Like registry_host_for_push, but for skopeo running *inside* the podman
+# machine VM (macOS) rather than on the host — needed when the registry is
+# only reachable from the host itself, not from inside the VM too.
+#
+# kind's registry is a plain container on the same podman network, so on
+# macOS it runs *inside* the podman machine VM's own container runtime —
+# 127.0.0.1 from inside the VM reaches it directly, same as registry_host_for_push
+# gives on the host. minikube's registry, though, is exposed via a `kubectl
+# port-forward` *process on the host* (setup-registry.sh) — that's not part
+# of the VM's container runtime at all, so 127.0.0.1 from inside the VM is
+# just the VM's own loopback, nothing is listening there. Confirmed directly:
+# a host-bound listener was unreachable from inside the VM at 127.0.0.1, but
+# reachable at host.containers.internal (podman machine's gvproxy-provided
+# DNS alias for the host — resolved dynamically, not a static /etc/hosts
+# entry) — so minikube/load-images.sh's VM-side push needs this instead.
+registry_host_for_podman_vm_push() {
+  local host="$1"
+  host="${host/127.0.0.1/host.containers.internal}"
+  echo "${host/localhost/host.containers.internal}"
+}
+
 # Which local daemon actually holds the built images — NOT $CONTAINER_ENGINE
 # in general, which for minikube is the *driver* (can be vfkit/kvm2, neither
 # of which stores images). For kind, though, CONTAINER_ENGINE is already

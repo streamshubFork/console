@@ -59,6 +59,27 @@ SKOPEO_TRANSPORT="$(skopeo_transport_for "${IMAGE_RUNTIME}")"
 # above (which stays "localhost:<port>" everywhere else).
 PUSH_PREFIX="$(registry_host_for_push "${REGISTRY}")/${GROUP}"
 
+# Wrapper for skopeo that handles macOS + podman, where images are in the
+# podman machine VM, not on the host. Unlike kind's registry (a container on
+# the same podman network, reachable at 127.0.0.1 from inside the VM too),
+# this registry is exposed via a kubectl port-forward *process on the host*
+# (setup-registry.sh) — not reachable from inside the VM at 127.0.0.1, so the
+# destination has to go through host.containers.internal instead; see
+# registry_host_for_podman_vm_push in common.sh.
+skopeo_copy_from_storage() {
+  local src_image="$1" dest_image="$2" remote_cmd
+
+  # %q-escape both images since they're interpolated into a string that's
+  # re-parsed by a shell on the VM side.
+  if [[ "$(uname -s)" == "Darwin" ]] && [[ "${SKOPEO_TRANSPORT}" == "containers-storage:" ]]; then
+    dest_image="$(registry_host_for_podman_vm_push "${dest_image}")"
+    printf -v remote_cmd 'skopeo copy --preserve-digests --dest-tls-verify=false %q %q' "${src_image}" "docker://${dest_image}"
+    podman machine ssh "${remote_cmd}"
+  else
+    skopeo copy --preserve-digests --dest-tls-verify=false "${src_image}" "docker://${dest_image}"
+  fi
+}
+
 echo "Pushing images to ${REGISTRY} for minikube profile '${MINIKUBE_PROFILE}'..."
 for img in console-api console-dexidp console-operator console-operator-bundle console-operator-catalog; do
   echo "  ${IMAGE_PREFIX}/${img}:${TAG}"
@@ -66,9 +87,9 @@ for img in console-api console-dexidp console-operator console-operator-bundle c
   # manifest on copy and the digest changes, which breaks the
   # console-operator/console-api image references modify-bundle-metadata.sh
   # already baked into the CSV by digest.
-  skopeo copy --preserve-digests --dest-tls-verify=false \
+  skopeo_copy_from_storage \
     "${SKOPEO_TRANSPORT}${IMAGE_PREFIX}/${img}:${TAG}" \
-    "docker://${PUSH_PREFIX}/${img}:${TAG}"
+    "${PUSH_PREFIX}/${img}:${TAG}"
 done
 
 echo ""
