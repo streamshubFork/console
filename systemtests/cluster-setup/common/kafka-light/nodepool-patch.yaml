@@ -1,0 +1,25 @@
+---
+# Combines the broker role onto this one node pool (replacing the separate
+# controller node pool, left out of kustomization.yaml's `resources`) and
+# shrinks it to fit a resource-constrained CI runner.
+- op: replace
+  path: /spec/replicas
+  value: 1
+- op: replace
+  path: /spec/roles
+  value: [controller, broker]
+- op: replace
+  path: /spec/storage
+  value:
+    type: ephemeral
+- op: add
+  path: /spec/resources
+  value:
+    requests:
+      cpu: 250m
+      memory: 768Mi
+- op: add
+  path: /spec/jvmOptions
+  value:
+    "-Xms": 256m
+    "-Xmx": 256m

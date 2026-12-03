@@ -5,6 +5,14 @@ name: Nightly Cluster Setup Smoke Test
 # kind-podman-smoke-test: Linux + podman + kind, scoped to build -> push ->
 # CatalogSource READY (the one OS/engine/cluster-type combination not
 # otherwise covered by any workflow).
+# kind-macos-smoke-test: macOS + docker (colima) + kind, full pipeline
+# through a Kafka + Console deploy, but with a single combined
+# controller+broker Kafka node (common/kafka-light) instead of the real
+# example's 3+3 — macOS runners are 4 CPU / 14 GB total, shared with the
+# colima VM that also has to host the image builds, so the full multi-broker
+# example doesn't fit (see minikube-smoke-test's comment). This only needs
+# to prove Console can talk to a real Kafka cluster on macOS, not exercise
+# replication.
 
 # So that a regression in these scripts (or the build scripts they call from operator/controller/bin/)
 # is caught overnight instead of the next time someone reaches for them.
@@ -204,3 +212,115 @@ jobs:
           kubectl get events -A --sort-by=.lastTimestamp || true
           echo "=== CatalogSource ==="
           kubectl get catalogsource -A -o yaml || true
+
+  kind-macos-smoke-test:
+    name: kind-macos-smoke-test
+    # macOS + docker (colima) + kind — see the macOS note near the top of
+    # this file for why the Kafka cluster is a single combined node instead
+    # of the real example's 3+3.
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CONTAINER_ENGINE: docker
+      COLIMA_CPUS: '3'
+      COLIMA_MEMORY: '10'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set Up JDK
+        uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Cache Maven Packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
+
+      - name: Fetch Operator Framework Utilities (operator-sdk, opm)
+        run: ./operator/controller/bin/fetch-operator-utilities.sh
+
+      - name: Create kind cluster
+        # Installs and starts colima on first use (ensure_docker_engine in
+        # common.sh) — no separate "install docker" step needed.
+        working-directory: systemtests/cluster-setup
+        run: ./kind/create-cluster.sh
+
+      - name: Set up local registry
+        working-directory: systemtests/cluster-setup
+        run: ./kind/setup-registry.sh
+
+      - name: Build Console images from source
+        working-directory: systemtests/cluster-setup
+        run: ./common/build-console.sh
+
+      - name: Load images into registry
+        working-directory: systemtests/cluster-setup
+        run: ./kind/load-images.sh
+
+      - name: Deploy Strimzi, Console operator, Kafka, and Console instance
+        working-directory: systemtests/cluster-setup
+        run: |
+          source kind/.cluster-env
+          TAG=$(cd ../.. && mvn help:evaluate -Dexpression=project.version -q -DforceStdout | tr '[:upper:]' '[:lower:]')
+          ./common/deploy-example-console.sh \
+            --catalog-image "localhost:5000/streamshub/console-operator-catalog:${TAG}" \
+            --kafka-manifest-dir kafka-light
+
+      - name: Verify pods are healthy
+        run: |
+          set -euo pipefail
+          failed=0
+          for ns in operators console-namespace; do
+            echo "=== Pods in ${ns} ==="
+            kubectl get pods -n "${ns}" -o wide
+
+            unhealthy=$(kubectl get pods -n "${ns}" -o json | jq -r '
+              .items[]
+              | select(.status.phase != "Succeeded")
+              | select(
+                  .status.phase != "Running"
+                  or ((.status.containerStatuses // []) | any(.ready == false))
+                )
+              | .metadata.name')
+
+            if [ -n "${unhealthy}" ]; then
+              echo "Unhealthy pod(s) in ${ns}: ${unhealthy}" >&2
+              failed=1
+            fi
+          done
+          exit "${failed}"
+
+      - name: Check Console UI is reachable
+        working-directory: systemtests/cluster-setup
+        run: |
+          set -euo pipefail
+          source kind/.cluster-env
+          url="https://example-console.${CONSOLE_CLUSTER_DOMAIN}/"
+          echo "Checking ${url}"
+          status=$(curl -sk -o /tmp/console.html -w '%{http_code}' --max-time 15 "${url}")
+          echo "HTTP status: ${status}"
+          [ "${status}" = "200" ]
+          grep -q "StreamsHub Console" /tmp/console.html
+
+      - name: Collect diagnostics on failure
+        if: failure()
+        run: |
+          echo "=== All pods ==="
+          kubectl get pods -A -o wide || true
+          echo "=== Recent events ==="
+          kubectl get events -A --sort-by=.lastTimestamp || true
+          for ns in operators console-namespace olm; do
+            echo "=== Pod descriptions in ${ns} ==="
+            kubectl describe pods -n "${ns}" || true
+            echo "=== Pod logs in ${ns} ==="
+            for pod in $(kubectl get pods -n "${ns}" -o name 2>/dev/null); do
+              echo "--- ${pod} ---"
+              kubectl logs -n "${ns}" "${pod}" --all-containers --tail=200 || true
+            done
+          done

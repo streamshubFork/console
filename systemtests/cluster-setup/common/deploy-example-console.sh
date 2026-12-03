@@ -20,6 +20,15 @@
 #   --channel              default: alpha
 #   --operator-namespace   default: operators       (Strimzi + Console operator)
 #   --kafka-namespace      default: console-namespace (Kafka cluster + Console instance)
+#   --kafka-manifest-dir   default: ../../../examples/kafka. Override for a
+#                           lighter Kafka footprint (e.g. ./kafka-light, a
+#                           single combined controller+broker node with no
+#                           replication) on resource-constrained runners —
+#                           must still define a `console-kafka` Kafka CR with
+#                           a `secure` listener and a `console-kafka-user1`
+#                           KafkaUser, same as examples/kafka, since
+#                           examples/console/010-Console-example.yaml
+#                           references those names directly.
 #
 # Strimzi installs via an OLM Subscription (channel derived from this repo's
 # strimzi-api.version), same mechanism playwright-tests.yml uses — not Helm.
@@ -43,13 +52,14 @@ CHANNEL="alpha"
 OPERATOR_NAMESPACE="operators"
 KAFKA_NAMESPACE="console-namespace"
 KAFKA_NAME="console-kafka"
+KAFKA_MANIFEST_DIR="../../../examples/kafka"
 CONSOLE_NAME="example"
 CONSOLE_CLUSTER_DOMAIN="${CONSOLE_CLUSTER_DOMAIN:-127.0.0.1.nip.io}"
 
 usage() {
   echo "Usage: $0 --catalog-image <image> [--catalog-namespace olm] [--catalog-name streamshub-console-catalog]" >&2
   echo "          [--channel alpha] [--operator-namespace operators]" >&2
-  echo "          [--kafka-namespace console-namespace]" >&2
+  echo "          [--kafka-namespace console-namespace] [--kafka-manifest-dir ../../../examples/kafka]" >&2
   exit 1
 }
 
@@ -61,6 +71,7 @@ while [ $# -gt 0 ]; do
     --channel) CHANNEL="$2"; shift 2 ;;
     --operator-namespace) OPERATOR_NAMESPACE="$2"; shift 2 ;;
     --kafka-namespace) KAFKA_NAMESPACE="$2"; shift 2 ;;
+    --kafka-manifest-dir) KAFKA_MANIFEST_DIR="$2"; shift 2 ;;
     -h|--help) usage ;;
     *) echo "Unknown argument: $1" >&2; usage ;;
   esac
@@ -150,8 +161,22 @@ export CLUSTER_DOMAIN="${CONSOLE_CLUSTER_DOMAIN}"
 export NAMESPACE="${KAFKA_NAMESPACE}"
 export LISTENER_TYPE="ingress"
 
-echo "Applying examples/kafka/*.yaml (cluster domain: ${CLUSTER_DOMAIN})..."
-cat ../../../examples/kafka/*.yaml | envsubst | kubectl apply -n "${KAFKA_NAMESPACE}" -f -
+echo "Applying ${KAFKA_MANIFEST_DIR} (cluster domain: ${CLUSTER_DOMAIN})..."
+if [ -f "${KAFKA_MANIFEST_DIR}/kustomization.yaml" ]; then
+  # A kustomize overlay (e.g. kafka-light) rather than plain examples/kafka —
+  # build it first; kubectl has kustomize support built in, no extra tool
+  # needed. envsubst still runs on the rendered output, same as below, since
+  # kustomize patches leave ${CLUSTER_DOMAIN}/${LISTENER_TYPE} as literal
+  # strings rather than expanding them itself.
+  # --load-restrictor=LoadRestrictionsNone: kafka-light's resources reach
+  # outside its own directory (into ../../../../examples/kafka, on purpose —
+  # see kafka-light/kustomization.yaml), which kustomize's default
+  # same-directory-or-below restriction otherwise refuses to build.
+  kubectl kustomize --load-restrictor=LoadRestrictionsNone "${KAFKA_MANIFEST_DIR}" \
+    | envsubst | kubectl apply -n "${KAFKA_NAMESPACE}" -f -
+else
+  cat "${KAFKA_MANIFEST_DIR}"/*.yaml | envsubst | kubectl apply -n "${KAFKA_NAMESPACE}" -f -
+fi
 
 echo "Waiting for Kafka '${KAFKA_NAME}' to become Ready (can take a few minutes)..."
 kubectl -n "${KAFKA_NAMESPACE}" wait --for=condition=Ready "kafka/${KAFKA_NAME}" --timeout=600s

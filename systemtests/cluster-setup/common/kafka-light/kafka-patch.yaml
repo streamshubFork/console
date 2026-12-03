@@ -1,0 +1,30 @@
+---
+# Drops Cruise Control and the metrics sidecar (unneeded for a basic
+# connectivity check, and both cost RAM), and turns every replication-factor
+# /min-insync setting down to 1 to match the single combined node above —
+# the real example's values (3, with min.insync.replicas 2) can never be
+# satisfied by one broker, so Kafka would never become Ready otherwise.
+- op: remove
+  path: /spec/cruiseControl
+- op: remove
+  path: /spec/kafka/metricsConfig
+- op: replace
+  path: /spec/kafka/config/default.replication.factor
+  value: 1
+- op: replace
+  path: /spec/kafka/config/min.insync.replicas
+  value: 1
+- op: replace
+  path: /spec/kafka/config/offsets.topic.replication.factor
+  value: 1
+- op: replace
+  path: /spec/kafka/config/transaction.state.log.min.isr
+  value: 1
+- op: replace
+  path: /spec/kafka/config/transaction.state.log.replication.factor
+  value: 1
+- op: replace
+  path: /spec/kafka/listeners/0/configuration/brokers
+  value:
+    - broker: 0
+      host: broker-0.console-kafka.${CLUSTER_DOMAIN}

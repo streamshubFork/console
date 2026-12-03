@@ -1,0 +1,27 @@
+---
+# Lightweight variant of ../../../../examples/kafka for resource-constrained
+# CI runners (see deploy-example-console.sh's --kafka-manifest-dir): a single
+# combined controller+broker node instead of the real example's 3+3, with no
+# Cruise Control or metrics sidecar. Patches the real example's manifests
+# in place rather than duplicating their content, so this can't silently
+# drift out of sync with examples/kafka.
+#
+# The controller-only KafkaNodePool and metrics ConfigMap are deliberately
+# left out of `resources` below rather than included and patched away —
+# this one node pool takes on both roles instead, and metricsConfig is
+# removed from the Kafka CR itself, so the ConfigMap would be unreferenced.
+resources:
+  - ../../../../examples/kafka/020-KafkaNodePool-broker-console-nodepool.yaml
+  - ../../../../examples/kafka/030-Kafka-console-kafka.yaml
+  - ../../../../examples/kafka/040-KafkaUser-console-kafka-user1.yaml
+  - ../../../../examples/kafka/050-KafkaTopic-console-topic.yaml
+
+patches:
+  - path: nodepool-patch.yaml
+    target:
+      kind: KafkaNodePool
+      name: console-brokers
+  - path: kafka-patch.yaml
+    target:
+      kind: Kafka
+      name: console-kafka
